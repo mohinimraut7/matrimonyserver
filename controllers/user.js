@@ -1,7 +1,69 @@
 const User = require("../models/user");
 const jwt = require("jsonwebtoken");
+const crypto = require("crypto");
+const Otp = require("../models/Otp");
+const RegisterOtp = require("../models/RegisterOtp");
+const { sendSms, isSmsLive } = require("../utils/sendSms");
+
+// 🆕 Password / OTP settings
+const PASSWORD_EXPIRY_MONTHS = 3;
+const OTP_EXPIRY_MS = 5 * 60 * 1000;
+const OTP_RESEND_MS = 30 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+
+const hashOtp = (otp) =>
+  crypto.createHmac("sha256", process.env.JWT_SECRET).update(String(otp)).digest("hex");
+
+const isPasswordExpired = (changedAt) => {
+  const expiry = new Date(changedAt);
+  expiry.setMonth(expiry.getMonth() + PASSWORD_EXPIRY_MONTHS);
+  return new Date() >= expiry;
+};
+
+// Dummy OTP (111111) चालू असेपर्यंत old password नेहमी compulsory
+const isOldPasswordRequired = () =>
+  !isSmsLive() || process.env.FORGOT_OLD_PASSWORD_REQUIRED !== "false";
 
 
+
+// 🆕 Registration OTP पाठवा
+const sendRegisterOtp = async (mobileNumber, res) => {
+  const lastOtp = await RegisterOtp.findOne({ mobileNumber });
+  if (lastOtp && Date.now() - lastOtp.sentAt.getTime() < OTP_RESEND_MS) {
+    return res.status(429).json({
+      success: false,
+      message: "Please wait 30 seconds before requesting a new OTP ❌",
+    });
+  }
+
+  const otp = isSmsLive() ? String(crypto.randomInt(100000, 1000000)) : "111111";
+  const now = Date.now();
+  await RegisterOtp.findOneAndUpdate(
+    { mobileNumber },
+    {
+      $set: {
+        otpHash: hashOtp(otp),
+        attempts: 0,
+        sentAt: new Date(now),
+        expiresAt: new Date(now + OTP_EXPIRY_MS),
+      },
+    },
+    { upsert: true }
+  );
+
+  const sent = await sendSms(mobileNumber, "REGISTER_OTP", { otp });
+  if (!sent) {
+    await RegisterOtp.deleteOne({ mobileNumber });
+    return res.status(502).json({ success: false, message: "OTP could not be sent. Please try again ❌" });
+  }
+
+  return res.status(200).json({
+    success: true,
+    message: "OTP Sent Successfully ✅",
+    mobile: `******${mobileNumber.slice(-4)}`,
+    ...(isSmsLive() ? {} : { dummyOtp: otp }),
+  });
+};
 
 // ✅ REGISTER USER
 exports.registerUser = async (req, res) => {
@@ -84,6 +146,26 @@ exports.registerUser = async (req, res) => {
       });
     }
 
+    // 🆕 /register/sendOtp — इथपर्यंत validation OK, आता फक्त OTP पाठवा
+    if (req.path === "/register/sendOtp") {
+      return sendRegisterOtp(mobileNumber, res);
+    }
+
+    // 🆕 /register — mobile OTP verify झाल्याशिवाय account बनत नाही
+    const otpRecord = await RegisterOtp.findOneAndUpdate(
+      { mobileNumber, expiresAt: { $gt: new Date() }, attempts: { $lt: OTP_MAX_ATTEMPTS } },
+      { $inc: { attempts: 1 } }
+    );
+    if (!otpRecord) {
+      return res.status(400).json({
+        success: false,
+        message: "OTP expired. Please request a new OTP ❌",
+      });
+    }
+    if (otpRecord.otpHash !== hashOtp(req.body.otp)) {
+      return res.status(400).json({ success: false, message: "Invalid OTP ❌" });
+    }
+
     // Create user
     const newUser = await User.create({
       fullName,
@@ -93,12 +175,18 @@ exports.registerUser = async (req, res) => {
       mobileNumber,
       email,
       password,
+      passwordChangedAt: new Date(), // 🆕
       lookingFor,
       role,
       departmentName,
       office,
       departmentCategory,
     });
+
+    await RegisterOtp.deleteOne({ mobileNumber });
+
+    // 🆕 Congratulations SMS + User ID (SMS fail झाला तरी registration थांबत नाही)
+    sendSms(newUser.mobileNumber, "REGISTER", { userId: newUser.userName });
 
     return res.status(201).json({
       success: true,
@@ -152,6 +240,18 @@ exports.loginUser = async (req, res) => {
       return res.status(401).json({
         success: false,
         message: "Invalid Password ❌",
+      });
+    }
+
+    // 🆕 3 महिन्यांनी password reset compulsory
+    if (!user.passwordChangedAt) {
+      // जुने users: 3 महिने आजच्या login पासून मोजले जातील
+      await User.updateOne({ _id: user._id }, { $set: { passwordChangedAt: new Date() } });
+    } else if (isPasswordExpired(user.passwordChangedAt)) {
+      return res.status(403).json({
+        success: false,
+        code: "PASSWORD_EXPIRED",
+        message: "Password 3 महिन्यांपेक्षा जुना आहे, कृपया reset करा ❌",
       });
     }
 
@@ -318,6 +418,8 @@ exports.saveProfile = async (req, res) => {
 
     const profileFields = {
       // Step 1
+      firstName:     req.body.firstName?.trim() || undefined,  // 🆕 (रिकामे असेल तर जुने नाव तसेच राहते)
+      lastName:      req.body.lastName?.trim()  || undefined,  // 🆕
       dob:           req.body.dob,
       gender:        req.body.gender,
       maritalStatus: req.body.maritalStatus,
@@ -346,6 +448,7 @@ exports.saveProfile = async (req, res) => {
       // Step 3
       religion:          req.body.religion,
       caste:             req.body.caste,
+      customCaste:       req.body.customCaste,   // 🆕
       subCaste:          req.body.subCaste,
       casteNoBar:        req.body.casteNoBar,
       religiousPractice: req.body.religiousPractice,
@@ -435,7 +538,7 @@ exports.saveProfile = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "Profile Saved Successfully ✅",
-      user,
+      user: { ...user.toObject(), id: user._id }, // 🆕 id — UI ला पुढच्या save साठी लागतो
     });
 
   } catch (error) {
@@ -473,3 +576,125 @@ exports.getProfile = async (req, res) => {
   }
 };
 
+// 🆕 SEND OTP — Forgot / Reset password
+exports.sendResetOtp = async (req, res) => {
+  try {
+    const userName = String(req.body?.userName || "").trim().toLowerCase();
+    if (!userName) {
+      return res.status(400).json({ success: false, message: "User ID required ❌" });
+    }
+
+    const user = await User.findOne({ userName });
+    if (!user) {
+      return res.status(404).json({ success: false, message: "User Not Found ❌" });
+    }
+    if (!/^\d{10}$/.test(user.mobileNumber || "")) {
+      return res.status(400).json({
+        success: false,
+        message: "Registered mobile number not available ❌",
+      });
+    }
+
+    const lastOtp = await Otp.findOne({ userId: user._id });
+    if (lastOtp && Date.now() - lastOtp.sentAt.getTime() < OTP_RESEND_MS) {
+      return res.status(429).json({
+        success: false,
+        message: "Please wait 30 seconds before requesting a new OTP ❌",
+      });
+    }
+
+    const otp = isSmsLive() ? String(crypto.randomInt(100000, 1000000)) : "111111";
+    const now = Date.now();
+    await Otp.findOneAndUpdate(
+      { userId: user._id },
+      {
+        $set: {
+          otpHash: hashOtp(otp),
+          attempts: 0,
+          sentAt: new Date(now),
+          expiresAt: new Date(now + OTP_EXPIRY_MS),
+        },
+      },
+      { upsert: true }
+    );
+
+    const sent = await sendSms(user.mobileNumber, "RESET_OTP", { otp });
+    if (!sent) {
+      await Otp.deleteOne({ userId: user._id });
+      return res.status(502).json({ success: false, message: "OTP could not be sent. Please try again ❌" });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "OTP Sent Successfully ✅",
+      mobile: `******${user.mobileNumber.slice(-4)}`,
+      oldPasswordRequired: isOldPasswordRequired(),
+      ...(isSmsLive() ? {} : { dummyOtp: otp }),
+    });
+
+  } catch (error) {
+    console.log("Send Reset OTP Error:", error);
+    return res.status(500).json({ success: false, message: "Server Error ❌" });
+  }
+};
+
+
+// 🆕 RESET PASSWORD — OTP + old password + new password
+exports.resetPassword = async (req, res) => {
+  try {
+    const { otp, oldPassword, newPassword, confirmPassword } = req.body || {};
+    const userName = String(req.body?.userName || "").trim().toLowerCase();
+    const oldRequired = isOldPasswordRequired();
+
+    if (!userName || !otp || !newPassword || !confirmPassword || (oldRequired && !oldPassword)) {
+      return res.status(400).json({ success: false, message: "All fields required ❌" });
+    }
+    if (typeof newPassword !== "string" || newPassword !== confirmPassword) {
+      return res.status(400).json({
+        success: false,
+        message: "New password and confirm password do not match ❌",
+      });
+    }
+
+    const user = await User.findOne({ userName });
+    if (!user) {
+      return res.status(404).json({ success: false, message: "User Not Found ❌" });
+    }
+
+    // प्रत्येक प्रयत्न मोजला जातो (जास्तीत जास्त 5)
+    const record = await Otp.findOneAndUpdate(
+      { userId: user._id, expiresAt: { $gt: new Date() }, attempts: { $lt: OTP_MAX_ATTEMPTS } },
+      { $inc: { attempts: 1 } }
+    );
+    if (!record) {
+      return res.status(400).json({
+        success: false,
+        message: "OTP expired. Please request a new OTP ❌",
+      });
+    }
+    if (record.otpHash !== hashOtp(otp)) {
+      return res.status(400).json({ success: false, message: "Invalid OTP ❌" });
+    }
+    if (oldRequired && user.password !== oldPassword) {
+      return res.status(401).json({ success: false, message: "Old password is incorrect ❌" });
+    }
+    if (user.password === newPassword) {
+      return res.status(400).json({
+        success: false,
+        message: "New password must be different from old password ❌",
+      });
+    }
+
+    await User.updateOne(
+      { _id: user._id },
+      { $set: { password: newPassword, passwordChangedAt: new Date() } }
+    );
+    await Otp.deleteOne({ userId: user._id });
+
+    return res.status(200).json({ success: true, message: "Password Reset Successfully ✅" });
+
+  } catch (error) {
+    console.log("Reset Password Error:", error);
+    return res.status(500).json({ success: false, message: "Server Error ❌" });
+  }
+};

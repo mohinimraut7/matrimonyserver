@@ -11,6 +11,7 @@ const userSchema = new mongoose.Schema(
     email:              { type: String, trim: true },
     lookingFor:         { type: String, trim: true },
     password:           { type: String },
+    passwordChangedAt:  { type: Date },     // 🆕 added (3 महिन्यांनी password reset साठी)
     role:               { type: String, default: "" },
     departmentName:     { type: String },
     office:             { type: String },
@@ -47,6 +48,7 @@ const userSchema = new mongoose.Schema(
     // ✅ Step 3 — Religion
     religion:          { type: String },
     caste:             { type: String },
+    customCaste:       { type: String },   // 🆕 added
     subCaste:          { type: String },
     casteNoBar:        { type: String },
     religiousPractice: { type: String },
@@ -117,6 +119,11 @@ const userSchema = new mongoose.Schema(
     photos:   [{ type: String }],
     idDoc:    { type: String },   // 🆕 added
     verified: { type: Boolean, default: false },
+
+    // 🆕 Payment
+    paymentStatus:    { type: String, default: "pending" },   // pending | paid
+    paymentPlan:      { type: String },                       // monthly | yearly
+    paymentExpiresAt: { type: Date },                         // plan कधीपर्यंत valid आहे
   },
   { timestamps: true }
 );

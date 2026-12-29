@@ -9,6 +9,7 @@ const path = require("path");
 const cors = require("cors");
 
 const addUserRoutes = require("./routes/user");
+const paymentRoutes = require("./routes/payment"); // 🆕
 // const revenueRoutes = require("./routes/revenue");
 // const InwardApplicationRoutes = require("./routes/InwardApplication");
 // const availabilityRoutes=require("./routes/Availability");
@@ -42,6 +43,7 @@ mongoose
   .catch((err) => console.log("❌ MongoDB connection error:", err));
 
 app.use("/api", addUserRoutes);
+app.use("/api", paymentRoutes); // 🆕
 // app.use("/api", revenueRoutes);
 // app.use("/api", InwardApplicationRoutes);
 // app.use("/api",availabilityRoutes)
