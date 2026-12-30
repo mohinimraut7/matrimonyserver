@@ -28,4 +28,19 @@ const requirePlan = async (req, res, next) => {
   }
 };
 
-module.exports = { isPlanActive, requirePlan };
+// 🆕 Block करत नाही, फक्त req.isPaid सांगतो (payment नसेल तर मर्यादित माहिती द्यायला)
+const checkPlan = async (req, res, next) => {
+  try {
+    const user = await User.findById(req.user.id).select("-password");
+    if (!user) {
+      return res.status(404).json({ success: false, message: "User Not Found ❌" });
+    }
+    req.isPaid = isPlanActive(user);
+    next();
+  } catch (error) {
+    console.log("Check Plan Error:", error);
+    return res.status(500).json({ success: false, message: "Server Error ❌" });
+  }
+};
+
+module.exports = { isPlanActive, requirePlan, checkPlan };

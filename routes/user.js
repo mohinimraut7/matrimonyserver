@@ -2,7 +2,8 @@ const express = require("express");
 const router = express.Router();
 const upload = require("../middlewares/uploadProfilePhoto");
 const auth = require("../middlewares/auth"); // 🆕
-const { requirePlan } = require("../middlewares/requirePlan"); // 🆕
+const ownProfile = require("../middlewares/ownProfile"); // 🆕
+const { checkPlan } = require("../middlewares/requirePlan"); // 🆕
 
 const {
   registerUser,
@@ -21,7 +22,8 @@ router.post("/register", registerUser);
 
 // ✅ Login
 router.post("/login", loginUser);
-router.post("/loginByMobile",loginByMobile);
+// 🔒 बंद केले: OTP शिवाय कोणाच्याही mobile number ने login होत होते
+// router.post("/loginByMobile",loginByMobile);
 
 // 🆕 Forgot / Reset password (mobile OTP)
 router.post("/forgotPassword/sendOtp", sendResetOtp);
@@ -32,13 +34,13 @@ router.post("/forgotPassword/reset", resetPassword);
 // ✅ Update user by id
 // router.patch("/users/:id", updateUser);
 
-router.get("/getUsers", auth, requirePlan, getUsers); // 🆕 login + active plan
+router.get("/getUsers", auth, checkPlan, getUsers); // 🆕 login; plan नसेल तर मर्यादित माहिती
 
-router.delete("/deleteUser/:id",deleteUser);
+router.delete("/deleteUser/:id", auth, ownProfile, deleteUser); // 🔒 फक्त स्वतःचे account
 
-router.patch("/users/:id/profile", upload.single("photo"), saveProfile);
+router.patch("/users/:id/profile", auth, ownProfile, upload.single("photo"), saveProfile); // 🔒 फक्त स्वतःची profile
 
-router.get("/users/:id/profile", auth, requirePlan, getProfile);  // Get profile
+router.get("/users/:id/profile", auth, checkPlan, getProfile);  // Get profile (plan नसेल तर मर्यादित माहिती)
 
 
 module.exports = router;

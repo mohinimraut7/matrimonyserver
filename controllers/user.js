@@ -4,6 +4,8 @@ const crypto = require("crypto");
 const Otp = require("../models/Otp");
 const RegisterOtp = require("../models/RegisterOtp");
 const { sendSms, isSmsLive } = require("../utils/sendSms");
+const { isHashed, hashPassword, comparePassword } = require("../utils/password"); // 🆕
+const { limitedProfile } = require("../utils/profileView"); // 🆕
 
 // 🆕 Password / OTP settings
 const PASSWORD_EXPIRY_MONTHS = 3;
@@ -174,7 +176,7 @@ exports.registerUser = async (req, res) => {
       lastName,
       mobileNumber,
       email,
-      password,
+      password: password ? await hashPassword(password) : undefined, // 🆕 encrypt
       passwordChangedAt: new Date(), // 🆕
       lookingFor,
       role,
@@ -236,11 +238,19 @@ exports.loginUser = async (req, res) => {
       });
     }
 
-    if (user.password !== password) {
+    if (!(await comparePassword(password, user.password))) {
       return res.status(401).json({
         success: false,
         message: "Invalid Password ❌",
       });
+    }
+
+    // 🆕 जुना plain password असेल तर login झाल्यावर encrypt करून save
+    if (!isHashed(user.password)) {
+      await User.updateOne(
+        { _id: user._id, password: user.password },
+        { $set: { password: await hashPassword(password) } }
+      );
     }
 
     // 🆕 3 महिन्यांनी password reset compulsory
@@ -370,7 +380,8 @@ exports.getUsers = async (req, res) => {
       success: true,
       message: "Users fetched successfully ✅",
       count: users.length,
-      users,
+      limited: !req.isPaid, // 🆕
+      users: req.isPaid ? users : users.map(limitedProfile), // 🆕 payment नसेल तर photo, name, qualification, age
     });
   } catch (error) {
     console.log("Get Users Error:", error);
@@ -561,10 +572,14 @@ exports.getProfile = async (req, res) => {
       });
     }
 
+    // 🆕 स्वतःची profile नेहमी पूर्ण; दुसऱ्याची payment नंतरच पूर्ण
+    const fullAccess = req.isPaid || id === String(req.user.id);
+
     return res.status(200).json({
       success: true,
       message: "Profile fetched successfully ✅",
-      user,
+      limited: !fullAccess, // 🆕
+      user: fullAccess ? user : limitedProfile(user), // 🆕
     });
 
   } catch (error) {
@@ -675,10 +690,10 @@ exports.resetPassword = async (req, res) => {
     if (record.otpHash !== hashOtp(otp)) {
       return res.status(400).json({ success: false, message: "Invalid OTP ❌" });
     }
-    if (oldRequired && user.password !== oldPassword) {
+    if (oldRequired && !(await comparePassword(oldPassword, user.password))) {
       return res.status(401).json({ success: false, message: "Old password is incorrect ❌" });
     }
-    if (user.password === newPassword) {
+    if (await comparePassword(newPassword, user.password)) {
       return res.status(400).json({
         success: false,
         message: "New password must be different from old password ❌",
@@ -687,7 +702,7 @@ exports.resetPassword = async (req, res) => {
 
     await User.updateOne(
       { _id: user._id },
-      { $set: { password: newPassword, passwordChangedAt: new Date() } }
+      { $set: { password: await hashPassword(newPassword), passwordChangedAt: new Date() } }
     );
     await Otp.deleteOne({ userId: user._id });
 

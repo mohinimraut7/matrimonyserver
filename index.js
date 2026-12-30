@@ -10,6 +10,7 @@ const cors = require("cors");
 
 const addUserRoutes = require("./routes/user");
 const paymentRoutes = require("./routes/payment"); // 🆕
+const connectRoutes = require("./routes/connect"); // 🆕 shortlist, interest, chat
 // const revenueRoutes = require("./routes/revenue");
 // const InwardApplicationRoutes = require("./routes/InwardApplication");
 // const availabilityRoutes=require("./routes/Availability");
@@ -44,6 +45,7 @@ mongoose
 
 app.use("/api", addUserRoutes);
 app.use("/api", paymentRoutes); // 🆕
+app.use("/api", connectRoutes); // 🆕
 // app.use("/api", revenueRoutes);
 // app.use("/api", InwardApplicationRoutes);
 // app.use("/api",availabilityRoutes)
